@@ -24,6 +24,7 @@ let win = null;
 let tray = null;
 let meetingActive = false;
 let recordingState = 'idle'; // gespiegeld vanuit de renderer
+let quitting = false;
 
 // Recall-staat: per meeting-window het realtime-transcript en metadata
 const recall = { segments: {}, tokens: {}, titles: {} };
@@ -35,12 +36,12 @@ const MEETING_PROCESSES = [
   { match: /Slack.*huddle/i, platform: 'slack' },
 ];
 
-function createWindow() {
+function createWindow(show = true) {
   win = new BrowserWindow({
     width: 420,
     height: 760, // huisstijl (okt 2026): hoofdscherm past zonder scrollen
     resizable: false,
-    show: true,
+    show,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -49,12 +50,41 @@ function createWindow() {
   });
   win.loadFile('renderer.html');
   win.on('close', (e) => {
-    // naar tray i.p.v. afsluiten — opnames mogen niet sneuvelen door een kruisje
-    if (recordingState === 'recording') {
-      e.preventDefault();
-      win.hide();
-    }
+    // naar tray i.p.v. afsluiten — opnames mogen niet sneuvelen door een kruisje.
+    // Altijd verbergen: de renderer bevat de opname-/uploadlogica en moet
+    // blijven leven voor meetingdetectie. Afsluiten gaat via app.exit (tray).
+    if (quitting) return;
+    e.preventDefault();
+    win.hide();
   });
+  win.on('closed', () => { win = null; });
+}
+
+// Het hoofdvenster kan gesloten (destroyed) zijn terwijl de app in de tray
+// doorloopt — maak het dan opnieuw aan i.p.v. tegen een destroyed object te
+// praten ("Object has been destroyed").
+function ensureWindow() {
+  if (!win || win.isDestroyed()) createWindow(false);
+}
+
+function showWindow() {
+  ensureWindow();
+  win.show();
+  win.focus();
+}
+
+// Veilig naar de renderer sturen; als het venster net opnieuw is aangemaakt
+// wachten we tot de pagina geladen is, anders gaat het bericht verloren.
+function sendToRenderer(channel, payload) {
+  ensureWindow();
+  const w = win;
+  if (w.webContents.isLoading()) {
+    w.webContents.once('did-finish-load', () => {
+      if (!w.isDestroyed()) w.webContents.send(channel, payload);
+    });
+  } else {
+    w.webContents.send(channel, payload);
+  }
 }
 
 function createTray() {
@@ -64,11 +94,11 @@ function createTray() {
   tray = new Tray(icon);
   tray.setToolTip('salesUp Capture');
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open salesUp Capture', click: () => { win.show(); } },
+    { label: 'Open salesUp Capture', click: () => showWindow() },
     { type: 'separator' },
     { label: 'Afsluiten', click: () => { app.exit(0); } },
   ]));
-  tray.on('click', () => win.show());
+  tray.on('click', () => showWindow());
 }
 
 function notifyMeeting(platform, onClick) {
@@ -76,7 +106,7 @@ function notifyMeeting(platform, onClick) {
     title: 'Meeting gedetecteerd',
     body: `Er lijkt een ${platform}-meeting te starten. Klik om de opname te starten.`,
   });
-  n.on('click', () => { win.show(); onClick && onClick(); });
+  n.on('click', () => { showWindow(); onClick && onClick(); });
   n.show();
 }
 
@@ -91,7 +121,7 @@ function initRecallSdk() {
 
   RecallAiSdk.addEventListener('permission-status', (evt) => {
     console.log('Recall permission:', evt.permission, evt.status);
-    win.webContents.send('recall-permission', { permission: evt.permission, status: evt.status });
+    sendToRenderer('recall-permission', { permission: evt.permission, status: evt.status });
   });
 
   RecallAiSdk.addEventListener('meeting-detected', (evt) => {
@@ -100,15 +130,15 @@ function initRecallSdk() {
     if (!windowId) return;
     recall.segments[windowId] = recall.segments[windowId] || [];
     notifyMeeting(platform, () =>
-      win.webContents.send('recall-meeting-detected', { windowId, platform, viaClick: true }));
-    win.webContents.send('recall-meeting-detected', { windowId, platform, viaClick: false });
+      sendToRenderer('recall-meeting-detected', { windowId, platform, viaClick: true }));
+    sendToRenderer('recall-meeting-detected', { windowId, platform, viaClick: false });
   });
 
   RecallAiSdk.addEventListener('meeting-updated', (evt) => {
     const windowId = evt.window?.id;
     if (windowId && evt.window?.title) {
       recall.titles[windowId] = evt.window.title;
-      win.webContents.send('recall-meeting-updated', { windowId, title: evt.window.title });
+      sendToRenderer('recall-meeting-updated', { windowId, title: evt.window.title });
     }
   });
 
@@ -130,7 +160,7 @@ function initRecallSdk() {
     const windowId = evt.window?.id;
     if (!windowId) return;
     // upload van de audio naar Recall gebeurt automatisch tijdens de opname
-    win.webContents.send('recall-recording-ended', {
+    sendToRenderer('recall-recording-ended', {
       windowId,
       segments: recall.segments[windowId] || [],
       title: recall.titles[windowId] || null,
@@ -141,7 +171,7 @@ function initRecallSdk() {
 
   RecallAiSdk.addEventListener('error', (evt) => {
     console.error('RecallAI SDK error:', evt);
-    win.webContents.send('recall-error', { message: `${evt.type}: ${evt.message}` });
+    sendToRenderer('recall-error', { message: `${evt.type}: ${evt.message}` });
   });
 }
 
@@ -170,11 +200,11 @@ function pollMeetings() {
     const nowActive = !!hit;
     if (nowActive && !meetingActive && recordingState === 'idle') {
       notifyMeeting(hit.platform, () =>
-        win.webContents.send('meeting-detected', { platform: hit.platform }));
-      win.webContents.send('meeting-hint', { platform: hit.platform });
+        sendToRenderer('meeting-detected', { platform: hit.platform }));
+      sendToRenderer('meeting-hint', { platform: hit.platform });
     }
     if (!nowActive && meetingActive && recordingState === 'recording') {
-      win.webContents.send('meeting-ended', {});
+      sendToRenderer('meeting-ended', {});
     }
     meetingActive = nowActive;
   });
@@ -196,4 +226,7 @@ app.whenReady().then(() => {
   }
 });
 
-app.on('window-all-closed', (e) => e.preventDefault());
+app.on('before-quit', () => { quitting = true; });
+
+// Geen app.quit: de app blijft in de tray draaien, ook als het venster weg is.
+app.on('window-all-closed', () => {});
