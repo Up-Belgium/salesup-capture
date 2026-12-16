@@ -607,7 +607,7 @@ function Recorder({ session }: { session: Session }) {
   };
 
   // ── Deep link: salesupcapture://record → meteen opnemen ──────────────────
-  const handleUrl = useCallback((url: string | null) => {
+  const handleUrl = useCallback((url: string | null | undefined) => {
     if (url && /record/i.test(url)) {
       // korte vertraging zodat ctx/instellingen geladen zijn
       setTimeout(() => start({ fromDeepLink: true }), 350);

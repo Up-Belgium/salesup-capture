@@ -52,7 +52,9 @@
           "color": "#FF6B35"
         }
       ],
-      "./plugins/withoutMediaPlaybackFgs.js"
+      "./plugins/withoutMediaPlaybackFgs.js",
+      "expo-font",
+      "expo-status-bar"
     ],
     "extra": {
       "eas": {
