@@ -4,17 +4,17 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
-      "ios": { "simulator": true }
+      "ios": { "simulator": true, "image": "sdk-58" }
     },
     "preview": {
       "distribution": "internal",
-      "ios": { "simulator": false, "image": "sdk-56" },
+      "ios": { "simulator": false, "image": "sdk-58" },
       "channel": "preview"
     },
     "production": {
       "autoIncrement": true,
       "channel": "production",
-      "ios": { "image": "sdk-56" }
+      "ios": { "image": "sdk-58" }
     }
   },
   "submit": {
